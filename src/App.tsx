@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   getStoredContacts, 
   saveStoredContacts, 
@@ -44,6 +44,7 @@ import { ScheduleAppointmentModal } from './components/ScheduleAppointmentModal'
 import { QuickNoteModal } from './components/QuickNoteModal';
 import { exportNextDayAppointmentsPlainFile, exportContactsPlainFile } from './utils/exportHelpers';
 import { parseImportFileContent } from './utils/fileImporter';
+import { sanitizeAppointmentWrite } from './utils/finance';
 import { ShareContactModal } from './components/ShareContactModal';
 import { InsuranceFolderModal } from './components/InsuranceFolderModal';
 import { FinanceSummaryModal } from './components/FinanceSummaryModal';
@@ -110,6 +111,22 @@ export default function App() {
   const [notes, setNotes] = useState<ContactNote[]>([]);
   const [attachments, setAttachments] = useState<ContactAttachment[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const completedLocksRef = useRef(new Map<string, { value: boolean; until: number }>());
+
+  const lockAppointmentCompleted = (id: string, value: boolean) => {
+    completedLocksRef.current.set(id, { value, until: Date.now() + 60_000 });
+  };
+
+  const resolveCompleted = (id: string, incoming: boolean | undefined | null, current?: boolean) => {
+    const lock = completedLocksRef.current.get(id);
+    if (lock) {
+      if (Date.now() < lock.until) return lock.value;
+      completedLocksRef.current.delete(id);
+    }
+    if (incoming === undefined || incoming === null) return Boolean(current);
+    if (Boolean(current) && !incoming) return true;
+    return Boolean(incoming);
+  };
   const [insuranceFiles, setInsuranceFiles] = useState<InsuranceFolderFile[]>([]);
 
   // Google Workspace state
@@ -187,15 +204,18 @@ export default function App() {
       const curr = currentMap.get(inc.id);
       if (!curr) return inc;
 
-      // If current in-memory status is confirmed or cancelled, and incoming has pending/null, preserve the updated status
+      const completed = resolveCompleted(inc.id, inc.completed, curr.completed);
+
       if (curr.whatsappStatus && curr.whatsappStatus !== 'pending' && (!inc.whatsappStatus || inc.whatsappStatus === 'pending')) {
         return {
           ...inc,
+          completed,
+          dentist: inc.dentist || curr.dentist,
           whatsappStatus: curr.whatsappStatus,
           whatsappLastReply: curr.whatsappLastReply || inc.whatsappLastReply,
         };
       }
-      return inc;
+      return { ...inc, completed, dentist: inc.dentist || curr.dentist };
     });
   };
 
@@ -413,12 +433,22 @@ export default function App() {
 
   // 1) Copia local: se muestra enseguida, no necesita sesión.
   useEffect(() => {
-    setContacts(getStoredContacts());
-    setReminders(getStoredReminders());
-    setNotes(getStoredNotes());
-    setAttachments(getStoredAttachments());
-    setAppointments(getStoredAppointments());
-    setInsuranceFiles(getStoredInsuranceFiles());
+    const localContacts = getStoredContacts();
+    const localReminders = getStoredReminders();
+    const localNotes = getStoredNotes();
+    const localAttachments = getStoredAttachments();
+    const localAppointments = getStoredAppointments().map((a) => sanitizeAppointmentWrite(a));
+    const localInsuranceFiles = getStoredInsuranceFiles();
+
+    setContacts(localContacts);
+    setReminders(localReminders);
+    setNotes(localNotes);
+    setAttachments(localAttachments);
+    setAppointments(localAppointments);
+    if (localAppointments.length > 0) {
+      try { saveStoredAppointments(localAppointments); } catch {}
+    }
+    setInsuranceFiles(localInsuranceFiles);
 
     // Sync large files from IndexedDB if available
     getAllInsuranceFilesFromIDB().then((idbFiles) => {
@@ -857,7 +887,7 @@ export default function App() {
     let updatedAppt: Appointment | null = null;
     const updated = appointments.map((a) => {
       if (a.id === appointmentId) {
-        updatedAppt = { ...a, ...financialData };
+        updatedAppt = sanitizeAppointmentWrite({ ...a, ...financialData });
         return updatedAppt;
       }
       return a;
@@ -893,35 +923,44 @@ export default function App() {
     if (targetId) {
       const existing = appointments.find((a) => a.id === targetId);
       const { appointmentId: _ignored, ...fields } = data;
-      const updatedAppt = { ...existing, ...fields, id: targetId } as Appointment;
+      const updatedAppt = sanitizeAppointmentWrite({
+        ...existing,
+        ...fields,
+        id: targetId,
+        dentist: fields.dentist || existing?.dentist || 'Marie',
+      } as Appointment);
       const updated = appointments.map((a) => (a.id === targetId ? updatedAppt : a));
       updateAppointments(updated);
       void persistAppointment(updatedAppt, previous, 'Turno actualizado en el calendario', options);
     } else {
       const { appointmentId: _ignored, ...fields } = data;
-      const newAppt: Appointment = {
+      const newAppt = sanitizeAppointmentWrite({
         id: `appt-${Date.now()}`,
         ...fields,
-        dentist: normalizeDentist(fields.dentist || 'Marie'),
+        dentist: fields.dentist || 'Marie',
         createdAt: new Date().toISOString(),
-      };
+      } as Appointment);
       updateAppointments([newAppt, ...appointments]);
       void persistAppointment(newAppt, previous, 'Nuevo turno agendado en el calendario', options);
     }
   };
 
   const handleToggleAppointmentComplete = (appointmentId: string) => {
-    let toggled: Appointment | null = null;
-    const updated = appointments.map((a) => {
-      if (a.id === appointmentId) {
-        toggled = { ...a, completed: !a.completed };
-        return toggled;
-      }
-      return a;
-    });
+    const current = appointments.find((a) => a.id === appointmentId);
+    if (!current) return;
+    const nextCompleted = !Boolean(current.completed);
+    lockAppointmentCompleted(appointmentId, nextCompleted);
+    const toggled = { ...current, completed: nextCompleted };
     const previous = appointments;
-    updateAppointments(updated);
-    if (toggled) void persistAppointment(toggled, previous, 'Estado del turno actualizado');
+    updateAppointments(appointments.map((a) => (a.id === appointmentId ? toggled : a)));
+    void persistAppointment(
+      toggled,
+      previous,
+      nextCompleted ? '¡Turno marcado como atendido!' : 'Turno marcado como pendiente'
+    ).then((saved) => {
+      // Si el servidor rechazó el cambio, no forzar ese estado en las próximas sincronizaciones.
+      if (!saved) completedLocksRef.current.delete(appointmentId);
+    });
   };
 
   const handleDeleteAppointment = (appointmentId: string) => {
@@ -1021,17 +1060,17 @@ export default function App() {
     }
 
     if (payload.appointment && payload.appointment.date && contactId) {
-      const newAppt: Appointment = {
+      const newAppt = sanitizeAppointmentWrite({
         id: `appt-${Date.now()}`,
         contactId,
         date: payload.appointment.date,
         time: payload.appointment.time || '10:00',
         durationMinutes: 30,
         motive: payload.appointment.motive || payload.patient.notes || 'Consulta odontológica',
-        dentist: normalizeDentist((payload.appointment as any).dentist || 'Yani'),
+        dentist: (payload.appointment as any).dentist || 'Marie',
         completed: false,
         createdAt: new Date().toISOString(),
-      };
+      } as Appointment);
 
       updateAppointments([newAppt, ...appointments]);
       upsertAppointment(newAppt);
