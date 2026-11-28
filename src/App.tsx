@@ -58,6 +58,7 @@ import { GoogleActionModal, GoogleActionType } from './components/GoogleActionMo
 import { initAuth, googleSignIn, logoutGoogle, getAccessToken } from './services/googleAuth';
 import { createGoogleCalendarEvent, sendGmailAppointmentConfirmation } from './services/googleWorkspace';
 import { formatDateDDMMYYYY, formatDateWithDayName, getTodayISO } from './utils/time';
+import { asistente } from './asistente';
 import { normalizeDentist } from './utils/dentist';
 import { filterContacts } from './utils/contactFilters';
 import {
@@ -426,6 +427,30 @@ export default function App() {
       }
     }).catch(() => {});
   }, []);
+
+  // Golondrina: solo con la sesión iniciada (nunca en el link público del paciente).
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    asistente.montar();
+    return () => asistente.destruir();
+  }, [isAuthenticated]);
+  useEffect(() => {
+    asistente.conectar({
+      verAgenda: () => setActiveTab('calendar'),
+      verPacientes: () => { setSearchTerm(''); setActiveTab('contacts'); },
+      turnosDeHoy: () => { setActiveTab('calendar'); setTargetCalendarDate(getTodayISO()); },
+      nuevoTurno: () => { setEditingAppointment(null); setScheduleModalInitialContactId(''); setScheduleModalInitialDate(''); setScheduleModalInitialTime(''); setIsScheduleContactLocked(false); setIsScheduleModalOpen(true); },
+      nuevoPaciente: () => { setEditingContact(null); setIsFormModalOpen(true); },
+      buscarPaciente: (texto) => { setActiveTab('contacts'); setSelectedFilter('all'); setSearchTerm(texto); },
+      verRecordatorios: () => setIsRemindersModalOpen(true),
+      verFinanzas: () => setIsFinanceModalOpen(true),
+      verObrasSociales: () => setIsInsuranceFolderOpen(true),
+      notaRapida: () => setIsQuickNoteModalOpen(true),
+    });
+  });
+  useEffect(() => {
+    if (isAuthenticated) asistente.contexto(activeTab === 'calendar' ? 'agenda' : 'pacientes');
+  }, [activeTab, isAuthenticated]);
 
   // 2) Servidor: recién cuando /api/auth/me confirmó la sesión. Antes se
   // pedían datos antes de tener la cookie y respondían 401.
