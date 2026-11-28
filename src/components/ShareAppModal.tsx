@@ -17,7 +17,7 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
   if (!isOpen) return null;
 
   // Determine cleanest shareable URL
-  const appUrl = typeof window !== 'undefined' ? window.location.origin : 'https://agendaodontologica-cuvt.onrender.com';
+  const appUrl = typeof window !== 'undefined' ? window.location.origin : 'https://agendaodontologica-iond.onrender.com';
 
   const copyToClipboard = async () => {
     try {
@@ -109,7 +109,7 @@ export const ShareAppModal: React.FC<ShareAppModalProps> = ({
               Enlace de tu aplicación
             </label>
             <div className="flex items-center gap-2">
-              <input
+              <input aria-label="Enlace de tu aplicación"
                 type="text"
                 readOnly
                 value={appUrl}

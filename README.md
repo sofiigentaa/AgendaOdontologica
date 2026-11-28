@@ -2,7 +2,7 @@
 
 Agenda web para un consultorio con dos odontólogas: pacientes, turnos, ficha clínica y liquidación diaria.
 
-**Demo:** [https://agendaodontologica-cuvt.onrender.com](https://agendaodontologica-cuvt.onrender.com)
+**Demo:** [https://agendaodontologica-iond.onrender.com](https://agendaodontologica-iond.onrender.com)
 
 ## Deploy (Render)
 
@@ -17,7 +17,7 @@ Versión de trabajo: `Escritorio/Proyectos Personales/Agenda/mi-agenda(8)`
 ## Stack
 
 React 19 + Vite + Express + Tailwind.
-El deploy actual en Render **no tiene PostgreSQL conectado** (`/api/db/all` responde `dbAvailable: false`). 
+. 
 
 ## Funcionalidades
 
