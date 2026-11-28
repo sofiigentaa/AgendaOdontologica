@@ -13,7 +13,7 @@ import crypto from 'crypto';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import { db, schema, isDbConfigured } from './src/db/index.ts';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 const app = express();
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -170,6 +170,12 @@ function requireSession(req: express.Request, res: express.Response, next: expre
   return res.status(401).json({ success: false, error: 'No autorizado' });
 }
 
+/** El día indicado, el anterior y el siguiente (YYYY-MM-DD). */
+function neighbourDates(date: string): string[] {
+  const [y, m, d] = date.split('-').map(Number);
+  return [-1, 0, 1].map((n) => new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10));
+}
+
 function assertProductionSecrets() {
   if (!isProduction()) return;
   const secret = process.env.SESSION_SECRET || '';
@@ -180,6 +186,9 @@ function assertProductionSecrets() {
   if (secret.length < 32) {
     console.error('Producción: SESSION_SECRET debe tener al menos 32 caracteres aleatorios. El servidor no arranca.');
     process.exit(1);
+  }
+  if (!isDbConfigured && !isDemoMode()) {
+    console.error('ATENCIÓN: no hay DATABASE_URL. Los datos quedan solo en memoria y se pierden cuando Render reinicia el servicio. Cargá la cadena de conexión de Supabase.');
   }
 }
 
@@ -208,21 +217,6 @@ function isAccountEmailAllowed(email: unknown): boolean {
 
 function supabaseAuthConfigured(): boolean {
   return Boolean(!isDemoMode() && supabaseEnv() && allowedEmailList().length > 0);
-}
-
-function patchSupabaseAppointment(id: string, body: Record<string, unknown>) {
-  const sb = supabaseEnv();
-  if (!sb) return;
-  fetch(`${sb.url}/rest/v1/appointments?id=eq.${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: {
-      apikey: sb.key,
-      Authorization: `Bearer ${sb.key}`,
-      'Content-Type': 'application/json',
-      Prefer: 'return=minimal',
-    },
-    body: JSON.stringify(body),
-  }).catch(() => {});
 }
 
 app.get('/api/health', (_req, res) => {
@@ -1021,31 +1015,31 @@ app.post('/api/appointments', requireSession, async (req, res) => {
       return res.status(400).json({ success: false, error: 'El paciente del turno no existe (¿fue eliminado?).' });
     }
 
-    // Control de superposición también en el servidor (dos equipos al mismo tiempo).
-    if (!force && !a.completed && a.whatsappStatus !== 'cancelled') {
-      let nearby: any[] = sharedAgendaStore.appointments || [];
-      if (isDbConfigured) {
-        try {
-          nearby = await db.select().from(schema.appointments);
-        } catch {
-          // si la base no responde, se usa lo que hay en memoria
-        }
-      }
-      const clash = findConflictingAppointment(nearby, a);
-      if (clash) {
-        return res.status(409).json({
-          success: false,
-          conflict: { id: clash.id, date: clash.date, time: clash.time, dentist: clash.dentist },
-          error: `Ese horario se superpone con otro turno (${clash.time} hs).`,
-        });
-      }
-    }
+    // Control de superposición también en el servidor. Con base de datos, el control y el guardado
+    // van en una sola transacción con candado: dos equipos que guardan a la vez no pueden pisarse.
+    const blocking = !force && !a.completed && a.whatsappStatus !== 'cancelled';
+    const conflictResponse = (clash: any) => res.status(409).json({
+      success: false,
+      conflict: { id: clash.id, date: clash.date, time: clash.time, dentist: clash.dentist },
+      error: `Ese horario se superpone con otro turno (${clash.time} hs).`,
+    });
     if (isDbConfigured) {
       const { id, createdAt, ...updatable } = a;
-      await db.insert(schema.appointments).values(a).onConflictDoUpdate({
-        target: schema.appointments.id,
-        set: updatable,
+      const clash = await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(727001)`);
+        if (blocking) {
+          // Solo el día del turno y los vecinos (un turno puede pasar de medianoche).
+          const nearby = await tx.select().from(schema.appointments).where(inArray(schema.appointments.date, neighbourDates(a.date)));
+          const found = findConflictingAppointment(nearby as any[], a);
+          if (found) return found;
+        }
+        await tx.insert(schema.appointments).values(a).onConflictDoUpdate({ target: schema.appointments.id, set: updatable });
+        return null;
       });
+      if (clash) return conflictResponse(clash);
+    } else if (blocking) {
+      const clash = findConflictingAppointment(sharedAgendaStore.appointments || [], a);
+      if (clash) return conflictResponse(clash);
     }
     upsertInMemory('appointments', a);
     saveToDiskBackup();
@@ -1352,12 +1346,6 @@ app.post('/api/public/appointment/:id/respond', async (req, res) => {
       timestamp: nowIso,
     });
 
-    patchSupabaseAppointment(id, {
-      status: newStatus,
-      color: newStatus === 'confirmed' ? '#10b981' : '#ef4444',
-      whatsapp_status: newStatus,
-      whatsapp_last_reply: nowIso,
-    });
 
     return res.json({
       ...publicAppointmentView(updated, contact),
