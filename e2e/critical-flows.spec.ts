@@ -127,16 +127,15 @@ test.describe('Flujos críticos de consultorio', () => {
     await page.locator('#select-appointment-patient-autocomplete').click();
     await page.locator('#select-appointment-patient-autocomplete').fill(patientName);
     await page.getByRole('option', { name: new RegExp(patientName) }).click();
-    await page.getByTestId('dentist-marie').click();
+    // Dra. Yani: Marie ya tiene un turno hoy (test anterior) y el aviso local frenaría antes de llegar al servidor.
+    await page.locator('#modal-schedule-appointment').getByRole('button', { name: /Dra\. Yani/ }).click();
     await page.getByTestId('treatment-consulta').click();
     await page.getByTestId('appt-save').click();
-    const scheduleAnyway = page.getByRole('button', { name: 'Agendar de todos modos' });
-    await scheduleAnyway.waitFor({ state: 'visible', timeout: 2500 }).then(() => scheduleAnyway.click()).catch(() => undefined);
 
-    const toast = page.getByTestId('toast');
-    await expect(toast).toContainText('No se guardó el turno');
-    await expect(toast).toHaveAttribute('data-variant', 'error');
-    await expect(toast).toHaveAttribute('role', 'alert');
+    // El turno no se guarda: el formulario queda abierto y muestra el motivo del servidor.
+    const modal = page.locator('#modal-schedule-appointment');
+    await expect(modal.getByRole('alert')).toContainText('Ese horario se superpone con otro turno');
+    await expect(modal).toBeVisible();
   });
 
   test('abre el módulo de finanzas y muestra liquidación', async ({ page }) => {
