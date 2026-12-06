@@ -82,6 +82,7 @@ import {
   deleteContactRemote,
   fetchContactsFresh,
   upsertAppointment,
+  saveAppointmentRemote,
   deleteAppointmentRemote,
   fetchAppointmentsFresh,
 } from './utils/backendSync';
@@ -779,27 +780,27 @@ export default function App() {
     return false;
   };
 
-  const handleUpdateAppointmentStatus = (
+  const handleUpdateAppointmentStatus = async (
     appointmentId: string,
     status: 'pending' | 'confirmed' | 'cancelled'
-  ) => {
-    let updatedAppt: Appointment | null = null;
-    const updated = appointments.map((a) => {
-      if (a.id === appointmentId) {
-        updatedAppt = { ...a, whatsappStatus: status, whatsappLastReply: new Date().toISOString() };
-        return updatedAppt;
-      }
-      return a;
-    });
-    const previous = appointments;
-    updateAppointments(updated);
-    const msg =
-      status === 'confirmed'
-        ? '✔ Turno marcado como Confirmado.'
-        : status === 'cancelled'
-        ? '❌ Turno marcado como Cancelado (horario libre).'
-        : '⏳ Estado del turno actualizado a pendiente.';
-    if (updatedAppt) void persistAppointment(updatedAppt, previous, msg);
+  ): Promise<string | null> => {
+    const existing = appointments.find((a) => a.id === appointmentId);
+    if (!existing) return 'El turno ya no existe en la agenda.';
+    const updatedAppt: Appointment = { ...existing, whatsappStatus: status, whatsappLastReply: new Date().toISOString() };
+    const result = await saveAppointmentRemote(updatedAppt);
+    if (!result.ok) {
+      showToast(`⚠️ ${result.error}`);
+      return result.error;
+    }
+    updateAppointments(appointments.map((a) => (a.id === appointmentId ? updatedAppt : a)));
+    if (status === 'confirmed') {
+      showToast('✔ Turno marcado como Confirmado.');
+    } else if (status === 'cancelled') {
+      showToast('❌ Turno marcado como Cancelado (horario libre).');
+    } else {
+      showToast('⏳ Estado del turno actualizado a pendiente.');
+    }
+    return null;
   };
 
   const updateInsuranceFiles = (newFiles: InsuranceFolderFile[]) => {
@@ -868,7 +869,8 @@ export default function App() {
   };
 
   // Appointment Handlers
-  const handleSaveAppointment = (
+  // Devuelve el motivo del rechazo (p. ej. solapamiento) o null si el servidor guardó el turno.
+  const handleSaveAppointment = async (
     data: {
       contactId: string;
       date: string;
@@ -885,29 +887,27 @@ export default function App() {
       porcentajeHonorario?: number;
       appointmentId?: string;
     },
-    appointmentId?: string,
-    options: { force?: boolean } = {}
-  ) => {
+    appointmentId?: string
+  ): Promise<string | null> => {
     const targetId = data.appointmentId || appointmentId;
-    const previous = appointments;
+    const appt: Appointment = targetId
+      ? ({ ...appointments.find((a) => a.id === targetId), ...data, id: targetId } as Appointment)
+      : {
+          id: `appt-${Date.now()}`,
+          dentist: (data.dentist as 'Yani' | 'Marie' | 'Ambas') || 'Marie',
+          ...data,
+          createdAt: new Date().toISOString(),
+        };
+    const result = await saveAppointmentRemote(appt);
+    if (!result.ok) return result.error;
     if (targetId) {
-      const existing = appointments.find((a) => a.id === targetId);
-      const { appointmentId: _ignored, ...fields } = data;
-      const updatedAppt = { ...existing, ...fields, id: targetId } as Appointment;
-      const updated = appointments.map((a) => (a.id === targetId ? updatedAppt : a));
-      updateAppointments(updated);
-      void persistAppointment(updatedAppt, previous, 'Turno actualizado en el calendario', options);
+      updateAppointments(appointments.map((a) => (a.id === targetId ? appt : a)));
+      showToast('Turno actualizado en el calendario');
     } else {
-      const { appointmentId: _ignored, ...fields } = data;
-      const newAppt: Appointment = {
-        id: `appt-${Date.now()}`,
-        ...fields,
-        dentist: normalizeDentist(fields.dentist || 'Marie'),
-        createdAt: new Date().toISOString(),
-      };
-      updateAppointments([newAppt, ...appointments]);
-      void persistAppointment(newAppt, previous, 'Nuevo turno agendado en el calendario', options);
+      updateAppointments([appt, ...appointments]);
+      showToast('Nuevo turno agendado en el calendario');
     }
+    return null;
   };
 
   const handleToggleAppointmentComplete = (appointmentId: string) => {
