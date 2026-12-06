@@ -127,7 +127,8 @@ test.describe('Flujos críticos de consultorio', () => {
     await page.locator('#select-appointment-patient-autocomplete').click();
     await page.locator('#select-appointment-patient-autocomplete').fill(patientName);
     await page.getByRole('option', { name: new RegExp(patientName) }).click();
-    await page.getByTestId('dentist-marie').click();
+    // Dra. Yani: Marie ya tiene un turno hoy (test anterior) y el aviso local frenaría antes de llegar al servidor.
+    await page.locator('#modal-schedule-appointment').getByRole('button', { name: /Dra\. Yani/ }).click();
     await page.getByTestId('treatment-consulta').click();
     await page.getByTestId('appt-save').click();
 
